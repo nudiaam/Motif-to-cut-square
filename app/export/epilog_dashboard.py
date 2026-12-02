@@ -48,11 +48,10 @@ def _paper_settings(width: float, height: float) -> tuple[int, int, int]:
 
 
 def _outline(cut: CutSquare, dpi_x: int, dpi_y: int, offset_x: int, offset_y: int):
-    left, right = (round(x * dpi_x) - offset_x for x in (cut.x, cut.x + cut.width))
-    top, bottom = (round(y * dpi_y) - offset_y for y in (cut.y, cut.y + cut.height))
-    if left >= right or top >= bottom:
+    points = tuple((round(x*dpi_x)-offset_x,round(y*dpi_y)-offset_y) for x,y in cut.corners())
+    if len(set(points)) != 4 or cut.width <= 0 or cut.height <= 0:
         raise ValueError("A cut is smaller than the resolution of the Epilog driver.")
-    return ((left, top), (right, top), (right, bottom), (left, bottom), (left, top))
+    return (*points,points[0])
 
 
 def _require_local_dashboard_queue():

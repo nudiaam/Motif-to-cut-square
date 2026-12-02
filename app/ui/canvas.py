@@ -13,6 +13,7 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
+    QPolygonF,
     QWheelEvent,
 )
 from PySide6.QtWidgets import QSizePolicy, QWidget
@@ -59,6 +60,7 @@ class BedCanvas(QWidget):
         self._add_mode = False
         self._dragging_id: int | None = None
         self._drag_edit_announced = False
+        self._verification_corners = {}
         self._verification_rectangles: dict[int, tuple[float, float, float, float]] = {}
         self._cut_preview_active = False
         self._panel_grid: PanelGrid | None = None
@@ -183,7 +185,8 @@ class BedCanvas(QWidget):
             pen = QPen(QColor(cut_status_color(detection,mapper=self._mapper)),1)
             pen.setCosmetic(True)
             painter.setPen(pen)
-            painter.drawRect(to_target(detection.square_inches.as_tuple()))
+            painter.drawPolygon(QPolygonF([QPointF(target.left()+x*sx,target.top()+y*sy)
+                                           for x,y in detection.square_inches.corners()]))
 
     def set_image_locked(self, locked: bool) -> None:
         self._image_locked = locked
@@ -209,8 +212,9 @@ class BedCanvas(QWidget):
         self._update_interaction_cursor()
 
     def set_verification_rectangles(
-        self, rectangles: dict[int, tuple[float, float, float, float]]
+        self, rectangles: dict[int, tuple[float, float, float, float]], corners=None
     ) -> None:
+        self._verification_corners = corners or {}
         self._verification_rectangles = rectangles
         self._refresh_view()
 
@@ -308,14 +312,10 @@ class BedCanvas(QWidget):
         for detection in self._detections:
             if not detection.enabled:
                 continue
-            square_px = self._mapper.inches_rect_to_pixel(
-                detection.square_inches.as_tuple()
-            )
-            square = self._pixel_rect_to_widget(square_px).intersected(bed)
-            if not square.isEmpty():
-                cut = QPainterPath()
-                cut.addRect(square)
-                cuts = cuts.united(cut)
+            cut = QPainterPath()
+            cut.addPolygon(self._cut_polygon(detection))
+            cut.closeSubpath()
+            cuts = cuts.united(cut)
         painter.fillPath(shaded_area.subtracted(cuts), QColor(7, 10, 14, 178))
 
     def _paint_view_indicator(self, painter: QPainter) -> None:
@@ -462,10 +462,6 @@ class BedCanvas(QWidget):
                     painter.setPen(ink_pen)
                     painter.drawRect(self._pixel_rect_to_widget((left,top,right-left,bottom-top)))
 
-            square_px = self._mapper.inches_rect_to_pixel(
-                detection.square_inches.as_tuple()
-            )
-            square = self._pixel_rect_to_widget(square_px)
             # Selection owns the cut square itself: a bright cyan edge, center,
             # label, and translucent interior.  It does not add an outer halo,
             # so the highlighted geometry is exactly the geometry being edited.
@@ -478,7 +474,11 @@ class BedCanvas(QWidget):
                 if selected
                 else QColor(color.red(), color.green(), color.blue(), 18)
             )
-            painter.drawRect(square)
+            if detection.angle_degrees:
+                painter.drawPolygon(self._cut_polygon(detection))
+            else:
+                square_px = self._mapper.inches_rect_to_pixel(detection.square_inches.as_tuple())
+                painter.drawRect(self._pixel_rect_to_widget(square_px))
 
             center = self._pixel_to_widget(*detection.center_px)
             painter.setPen(QPen(QColor("#11151a"), 6 if selected else 4))
@@ -509,8 +509,11 @@ class BedCanvas(QWidget):
         verify_pen.setCosmetic(True)
         painter.setPen(verify_pen)
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        for rectangle_px in self._verification_rectangles.values():
-            painter.drawRect(self._pixel_rect_to_widget(rectangle_px))
+        for key,rectangle_px in self._verification_rectangles.items():
+            if key in self._verification_corners:
+                painter.drawPolygon(QPolygonF([self._pixel_to_widget(*p) for p in self._verification_corners[key]]))
+            else:
+                painter.drawRect(self._pixel_rect_to_widget(rectangle_px))
 
     def _paint_image_selection(self, painter: QPainter) -> None:
         rectangle = self._image_rect_widget()
@@ -933,10 +936,7 @@ class BedCanvas(QWidget):
             if delta.x() * delta.x() + delta.y() * delta.y() <= 15.0 * 15.0:
                 return detection.id
         for detection in reversed(self._detections):
-            square_px = self._mapper.inches_rect_to_pixel(
-                detection.square_inches.as_tuple()
-            )
-            if self._pixel_rect_to_widget(square_px).contains(point):
+            if self._cut_polygon(detection).containsPoint(point, Qt.FillRule.OddEvenFill):
                 return detection.id
         return None
 
@@ -1103,6 +1103,10 @@ class BedCanvas(QWidget):
             x = min(max(x, 0.0), float(self._mapper.image_width_px))
             y = min(max(y, 0.0), float(self._mapper.image_height_px))
         return QPointF(x, y)
+
+    def _cut_polygon(self, detection):
+        return QPolygonF([self._pixel_to_widget(*self._mapper.inches_to_pixel(x,y))
+                          for x,y in detection.square_inches.corners()])
 
     def _pixel_rect_to_widget(
         self, rectangle_px: tuple[float, float, float, float]

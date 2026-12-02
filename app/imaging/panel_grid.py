@@ -19,6 +19,7 @@ class PanelGrid:
     cell_regions_px: tuple[tuple[tuple[float, float], ...], ...] = ()
     cell_centers_px: tuple[tuple[float, float], ...] = ()
     boundary_uncertainty_px: float | None = None
+    ambiguous_edges: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if len(self.x_lines_px) < 3 or len(self.y_lines_px) < 3:

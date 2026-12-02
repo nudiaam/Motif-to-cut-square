@@ -1,5 +1,15 @@
 # Change log
 
+## 0.15.2
+
+- Check repeated light printed dividers against the spacing inside the panel before accepting a cloth margin as the outer boundary.
+- Flag cuts touching an ambiguous closing rule for review and identify the affected side.
+
+## 0.15.1
+
+- Cross-check the automatic grid against sparse observations of the fabric, retain shared section boundaries and report uncertain outer edges.
+- Carry the measured panel orientation through preview, collision checks, SVG verification and Epilog vector outlines.
+
 ## 0.14.5
 
 - Package the validated 0.14.4 detection, bed-reference and cut-review changes

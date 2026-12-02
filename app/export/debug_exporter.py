@@ -86,6 +86,8 @@ def export_debug_json(
                     "x": detection.center_inches[0],
                     "y": detection.center_inches[1],
                 },
+                "angle_degrees": detection.angle_degrees,
+                "corners_inches": detection.square_inches.corners(),
                 "square_inches": {
                     "x": detection.square_inches.x,
                     "y": detection.square_inches.y,

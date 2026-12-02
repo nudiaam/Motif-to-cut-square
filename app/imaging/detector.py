@@ -26,7 +26,7 @@ from .composition_evidence import shared_compositions
 from .content_preservation import foreground_mask, preservation
 
 
-DETECTOR_REVISION = "2026-11-24-bed-exposure-and-loose-motif-alignment"
+DETECTOR_REVISION = "2026-11-30-printed-grid-review"
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,7 +218,25 @@ class MotifDetector:
 
     def detect_with_layout(self, image_bgr, settings):
         try:
-            return self._detect_bounded_layout(image_bgr,settings)
+            result = self._detect_bounded_layout(image_bgr,settings)
+            if settings.layout_mode != "auto" or result.panel_grid is None or not result.candidates:
+                return result
+            from .grid_review import review_grid
+            started = perf_counter()
+            detected = result.panel_grid
+            grid = review_grid(image_bgr,detected)
+            diagnostics = self.last_diagnostics
+            if grid is not detected:
+                result = replace(result,panel_grid=grid)
+                diagnostics.update(grid=asdict(grid),result_sha256=result_identity(result.candidates,grid),
+                                   layout_needs_review=diagnostics['layout_needs_review'] or bool(grid.review_reasons))
+                diagnostics['grid_notes'].extend(('Aligned cuts to shared printed divisions', *grid.review_reasons))
+            elif any('Competing panel layouts' in note for note in grid.review_reasons):
+                diagnostics['layout_needs_review'] = True
+            timings = diagnostics['timings_seconds']
+            timings['print_alignment'] = perf_counter()-started
+            timings['total'] += timings['print_alignment']
+            return result
         finally:
             self._contrast_cache = None
 

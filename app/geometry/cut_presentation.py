@@ -30,4 +30,6 @@ def present_cut(detection,mapper=None):
                                    'The cut edge is within the uncertainty of the measured guide.')
         return CutPresentation('SECTION CROSSING',REVIEW_COLOR,
             'The cut crosses its section boundary; its centre and requested size are retained')
+    if detection.print_boundary_review:
+        return CutPresentation('POSSIBLE CROSSING', REVIEW_COLOR, detection.print_boundary_review)
     return CutPresentation('READY',READY_COLOR,'No measured section crossing detected')

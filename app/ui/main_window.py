@@ -568,7 +568,7 @@ class MainWindow(QMainWindow):
         result = verify_export_geometry(
             self.mapper, self.detections, self.panel.export_unit()
         )
-        self.canvas.set_verification_rectangles(result.overlay_rectangles_px)
+        self.canvas.set_verification_rectangles(result.overlay_rectangles_px, result.overlay_corners_px)
         headline = (
             f"READY TO EXPORT: {exported} CUTS"
             if warnings == 0
@@ -1515,7 +1515,7 @@ class MainWindow(QMainWindow):
         result = verify_export_geometry(
             self.mapper, self.detections, self.panel.export_unit()
         )
-        self.canvas.set_verification_rectangles(result.overlay_rectangles_px)
+        self.canvas.set_verification_rectangles(result.overlay_rectangles_px, result.overlay_corners_px)
         self.panel.set_verification_result(
             result.maximum_error_x_px, result.maximum_error_y_px
         )
@@ -1954,6 +1954,8 @@ class MainWindow(QMainWindow):
             uncertain_grid=bool(self.detection_diagnostics.get('layout_needs_review') or
                                 (self.logical_layout.columns and not self.logical_layout.reliable)),
         )
+        if self.detection_panel_grid and self.detection_panel_grid.source == 'verified_print' and self.detection_panel_grid.review_reasons and not self._detection_review_complete:
+            self.panel.detection_review_hint.setText(' · '.join(self.detection_panel_grid.review_reasons))
         self.review_guidance.setText(self._review_guidance_text(
             has_image=has_image, has_detections=has_detections,
             selected_count=selected_count, collision_count=collision_count,

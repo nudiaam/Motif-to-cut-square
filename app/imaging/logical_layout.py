@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 
+import cv2
 import numpy as np
 
 from .panel_grid import PanelGrid
@@ -63,6 +64,15 @@ class LogicalLayout:
     y_boundaries_px: tuple[float, ...] = ()
     cell_regions_px: tuple[tuple[tuple[float, float], ...], ...] = ()
     cell_centers_px: tuple[tuple[float, float], ...] = ()
+    ambiguous_edges: tuple[str, ...] = ()
+
+    def boundary_review(self, column, row):
+        if not self.ambiguous_edges:
+            return ""
+        touches = {"left": column == 0, "right": column == self.columns - 1,
+                   "top": row == 0, "bottom": row == self.rows - 1}
+        sides = [edge for edge in self.ambiguous_edges if touches[edge]]
+        return f"Check the {' and '.join(sides)} print boundary against the fabric" if sides else ""
 
     @property
     def reliable(self) -> bool:
@@ -144,7 +154,8 @@ def layout_from_panel_grid(observations: list[LayoutObservation], grid: PanelGri
     layout = LogicalLayout(columns=grid.columns, rows=grid.rows,
                            origin_px=(float(ox), float(oy)),
                            column_vector_px=(float(dx), 0.), row_vector_px=(0., float(dy)),
-                           confidence=confidence, source=grid.source)
+                           confidence=confidence, source=grid.source,
+                           ambiguous_edges=grid.ambiguous_edges if grid.source == 'verified_print' else ())
     if grid.lattice is not None:
         layout = replace(layout, origin_px=grid.lattice[0], column_vector_px=grid.lattice[1],
                          row_vector_px=grid.lattice[2], projection=grid.projection)
@@ -155,6 +166,8 @@ def layout_from_panel_grid(observations: list[LayoutObservation], grid: PanelGri
     inverse = np.linalg.inv(np.column_stack([layout.column_vector_px, layout.row_vector_px]))
     inverse_projection = np.linalg.inv(np.asarray(grid.projection)) if grid.projection is not None else None
     assignments = []
+    measured = (np.asarray(layout.cell_regions_px, dtype=np.float32)
+                if grid.source == 'verified_print' else None)
     spanning = {}
     covered = set()
     for item in observations:
@@ -180,6 +193,13 @@ def layout_from_panel_grid(observations: list[LayoutObservation], grid: PanelGri
         if inverse_projection is not None:
             pc, pr, pz = inverse_projection @ [x, y, 1.]
             col, row = int(round(pc/pz)), int(round(pr/pz))
+        if measured is not None:
+            # The average axis coordinates are only a search hint for a tilted
+            # grid. A figure near a division belongs to the actual polygon.
+            neighbours = ((c, r) for r in range(max(0,row-1), min(grid.rows,row+2))
+                          for c in range(max(0,col-1), min(grid.columns,col+2)))
+            col, row = next(((c,r) for c,r in neighbours if cv2.pointPolygonTest(
+                measured[r*grid.columns+c], (float(x),float(y)), False) >= 0), (-1,-1))
         if item.bounding_box_px is not None:
             bx, by, bw, bh = item.bounding_box_px
             cells = {(c, r) for r in range(layout.rows) for c in range(layout.columns)

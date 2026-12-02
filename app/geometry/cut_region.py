@@ -3,7 +3,7 @@
 The region remains attached to a cut after manual movement. Export must check
 current geometry, rather than trusting the last UI validation.
 """
-from math import hypot, isfinite
+from math import hypot, isfinite, cos, sin, radians
 
 CUT_REGION_CLEARANCE_IN = 0.01
 
@@ -29,17 +29,24 @@ def _planes(polygon):
     return result
 
 
-def rectangle_inside_region(center, size, polygon, clearance=0.):
+def projected_radius(nx, ny, hw, hh, angle):
+    if angle:
+        c,s = cos(radians(angle)),sin(radians(angle))
+        nx,ny = nx*c+ny*s,ny*c-nx*s
+    return abs(nx)*hw+abs(ny)*hh
+
+
+def rectangle_inside_region(center, size, polygon, clearance=0., angle=0.):
     planes = _planes(polygon)
     if planes is None:
         return False
     x,y = center
     hw,hh = size[0]/2,size[1]/2
-    return all(nx*x+ny*y-abs(nx)*hw-abs(ny)*hh >= k+clearance-1e-8
+    return all(nx*x+ny*y-projected_radius(nx,ny,hw,hh,angle) >= k+clearance-1e-8
                for nx,ny,k in planes)
 
 
-def fit_center_in_region(target, size, polygon, clearance=0., center_bounds=None):
+def fit_center_in_region(target, size, polygon, clearance=0., center_bounds=None, angle=0.):
     """Nearest feasible centre; None means the requested size cannot fit.
 
     Erode each polygon half-plane by the axis-aligned rectangle's support.
@@ -58,7 +65,7 @@ def fit_center_in_region(target, size, polygon, clearance=0., center_bounds=None
     feasible = [(left,top),(right,top),(right,bottom),(left,bottom)]
     hw,hh = size[0]/2,size[1]/2
     for nx,ny,k in planes:
-        k += clearance+abs(nx)*hw+abs(ny)*hh
+        k += clearance+projected_radius(nx,ny,hw,hh,angle)
         clipped = []
         for a,b in zip(feasible, (*feasible[1:],feasible[0])):
             da,db = nx*a[0]+ny*a[1]-k,nx*b[0]+ny*b[1]-k
@@ -70,7 +77,7 @@ def fit_center_in_region(target, size, polygon, clearance=0., center_bounds=None
         feasible = clipped
         if not feasible:
             return None
-    if rectangle_inside_region(target,size,polygon,clearance) and (
+    if rectangle_inside_region(target,size,polygon,clearance,angle) and (
             center_bounds is None or left <= target[0] <= right and top <= target[1] <= bottom):
         return target
     candidates = list(feasible)

@@ -66,7 +66,7 @@ class SVGExporter:
             width = from_inches(square.width, unit)
             height = from_inches(square.height, unit)
             stroke_width = from_inches(0.001, unit)
-            ET.SubElement(
+            rect = ET.SubElement(
                 root,
                 f"{{{SVG_NAMESPACE}}}rect",
                 {
@@ -79,6 +79,9 @@ class SVGExporter:
                     "stroke-width": _format_number(stroke_width),
                 },
             )
+            if square.angle_degrees:
+                rotation = ' '.join(_format_number(v) for v in (square.angle_degrees,x+width/2,y+height/2))
+                rect.set('transform', f'rotate({rotation})')
         return ET.ElementTree(root)
 
     def export(

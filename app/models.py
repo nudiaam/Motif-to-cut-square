@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import atan2, degrees, cos, sin, radians, hypot
+from statistics import median
 
 from app.geometry.coordinate_mapper import CoordinateMapper
 from app.geometry.cut_square import CutSquare
-from app.geometry.cut_region import CUT_REGION_CLEARANCE_IN, rectangle_inside_region, fit_center_in_region
+from app.geometry.cut_region import CUT_REGION_CLEARANCE_IN, rectangle_inside_region, fit_center_in_region, projected_radius
 from app.imaging.logical_layout import LogicalLayout
 
 
@@ -38,6 +40,9 @@ class Detection:
     cut_region_uncertainty_px: float = 0.
     artwork_extent_uncertain: bool = False
     artwork_support_boxes_px: tuple[tuple[int,int,int,int], ...] = ()
+
+    angle_degrees: float = 0.
+    print_boundary_review: str = ""
 
     @classmethod
     def from_pixel_center(
@@ -93,7 +98,7 @@ class Detection:
     @property
     def square_inches(self) -> CutSquare:
         return CutSquare.centered_at(
-            *self.center_inches, self.cut_width_inches, self.cut_height_inches
+            *self.center_inches, self.cut_width_inches, self.cut_height_inches, self.angle_degrees
         )
 
     @property
@@ -152,6 +157,9 @@ class Detection:
         artwork_right = artwork_x + artwork_width
         artwork_bottom = artwork_y + artwork_height
         square = self.square_inches
+        if self.angle_degrees:
+            return rectangle_inside_region((artwork_x+artwork_width/2, artwork_y+artwork_height/2),
+                                           (artwork_width,artwork_height), square.corners(), -tolerance)
         return (
             square.x <= artwork_x + tolerance
             and square.y <= artwork_y + tolerance
@@ -166,6 +174,17 @@ class Detection:
         boxes=self.supported_artwork_boxes()
         if not boxes:
             return True
+        if self.angle_degrees:
+            angle = radians(self.angle_degrees)
+            c, s = cos(angle), sin(angle)
+            points = []
+            for box in boxes:
+                x,y,w,h = mapper.pixel_rect_to_inches(box)
+                points.extend((c*u+s*v, -s*u+c*v) for u,v in
+                              ((x,y),(x+w,y),(x+w,y+h),(x,y+h)))
+            us,vs = zip(*points)
+            return (max(us)-min(us) <= self.cut_width_inches+tolerance
+                    and max(vs)-min(vs) <= self.cut_height_inches+tolerance)
         x0=min(b[0] for b in boxes);y0=min(b[1] for b in boxes)
         x1=max(b[0]+b[2] for b in boxes);y1=max(b[1]+b[3] for b in boxes)
         _x,_y,artwork_width,artwork_height=mapper.pixel_rect_to_inches((x0,y0,x1-x0,y1-y0))
@@ -184,6 +203,10 @@ class Detection:
         square=self.square_inches
         for box in self.supported_artwork_boxes():
             x,y,w,h=mapper.pixel_rect_to_inches(box)
+            if self.angle_degrees:
+                if not rectangle_inside_region((x+w/2,y+h/2),(w,h),square.corners(),-tolerance):
+                    return False
+                continue
             if not (square.x<=x+tolerance and square.y<=y+tolerance and
                     square.x+square.width>=x+w-tolerance and square.y+square.height>=y+h-tolerance):
                 return False
@@ -250,9 +273,11 @@ class Detection:
             return float(target[0]), float(target[1])
         polygon = tuple(mapper.pixel_to_inches(*p) for p in self.cut_region_px)
         hw, hh = self.cut_width_inches / 2, self.cut_height_inches / 2
+        rx = projected_radius(1,0,hw,hh,self.angle_degrees)
+        ry = projected_radius(0,1,hw,hh,self.angle_degrees)
         fitted = fit_center_in_region(target, (2 * hw, 2 * hh), polygon,
                                      self.required_panel_clearance_inches(mapper),
-                                     (hw, hh, mapper.bed_width_in - hw, mapper.bed_height_in - hh))
+                                     (rx, ry, mapper.bed_width_in-rx, mapper.bed_height_in-ry), self.angle_degrees)
         return fitted if fitted is not None else (float(target[0]), float(target[1]))
 
     def _update_validity(self, mapper: CoordinateMapper) -> None:
@@ -295,12 +320,14 @@ class Detection:
         if self.cut_region_px is not None:
             polygon = tuple(mapper.pixel_to_inches(*p) for p in self.cut_region_px)
             size = (self.cut_width_inches,self.cut_height_inches)
-            if not rectangle_inside_region(self.center_inches,size,polygon,0.):
+            if not rectangle_inside_region(self.center_inches,size,polygon,0.,self.angle_degrees):
                 return "Cut crosses its panel boundary — move it inside, or reduce the cut size / verify image scale and panel guides"
         return None
 
     def panel_boundary_review_reason(self,mapper):
         """A measured-border error band is uncertainty, not a proven crossing."""
+        if self.print_boundary_review:
+            return self.print_boundary_review
         if self.cut_region_px is None or self.confirmed_panel_boundary_reason(mapper):
             return None
         if self.panel_boundary_reason(mapper):
@@ -308,7 +335,7 @@ class Detection:
         polygon=tuple(mapper.pixel_to_inches(*p) for p in self.cut_region_px)
         if not rectangle_inside_region(self.center_inches,
                 (self.cut_width_inches,self.cut_height_inches),polygon,
-                self.required_panel_clearance_inches(mapper)):
+                self.required_panel_clearance_inches(mapper),self.angle_degrees):
             return 'Panel boundary needs review near this cut; verify the guides and image scale'
         return None
 
@@ -318,7 +345,7 @@ class Detection:
             polygon=tuple(mapper.pixel_to_inches(*p) for p in self.cut_region_px)
             if rectangle_inside_region(self.center_inches,
                     (self.cut_width_inches,self.cut_height_inches),polygon,
-                    -self.required_panel_clearance_inches(mapper)):
+                    -self.required_panel_clearance_inches(mapper),self.angle_degrees):
                 return None
         return reason
 
@@ -363,18 +390,10 @@ def recalculate_cut_overlaps(
     for detection in detections:
         detection.overlaps_cut = False
 
-    enabled = [detection for detection in detections if detection.enabled]
-    for index, first in enumerate(enabled):
-        first_square = first.square_inches
-        for second in enabled[index + 1 :]:
-            second_square = second.square_inches
-            separated = (
-                first_square.x + first_square.width < second_square.x - tolerance
-                or second_square.x + second_square.width < first_square.x - tolerance
-                or first_square.y + first_square.height < second_square.y - tolerance
-                or second_square.y + second_square.height < first_square.y - tolerance
-            )
-            if not separated:
+    enabled = [(d, d.square_inches) for d in detections if d.enabled]
+    for index, (first, first_square) in enumerate(enabled):
+        for second, second_square in enabled[index + 1 :]:
+            if _cut_rectangles_collide(first_square,second_square,tolerance):
                 first.overlaps_cut = True
                 second.overlaps_cut = True
 
@@ -615,11 +634,23 @@ def apply_logical_layout(
         return [], []
     matches = {match.detection_id: match for match in layout.matches}
     moved = []
+    angle = 0.
+    if layout.source == 'verified_print':
+        horizontal, vertical = [], []
+        for poly in layout.cell_regions_px:
+            a,b,_,d = [mapper.pixel_to_inches(*point) for point in poly]
+            horizontal.append(degrees(atan2(b[1]-a[1], b[0]-a[0])))
+            vertical.append(degrees(atan2(a[0]-d[0], d[1]-a[1])))
+        angle = (median(horizontal)+median(vertical))/2
     active = [item for item in detections if item.enabled or item.auto_blocked]
     for detection in active:
         match = matches.get(detection.id)
+        if not detection.manual:
+            detection.angle_degrees = angle if match and match.status == 'matched' else 0.
         detection.cut_region_required = True
+        detection.print_boundary_review = ""
         if match is not None and match.status == "matched" and match.column is not None and match.row is not None:
+            detection.print_boundary_review = layout.boundary_review(match.column, match.row)
             detection.cut_region_px = layout.cell_polygon(match.column,match.row)
             detection.recalculate_for_mapper(mapper)
         elif detection.manual:
@@ -630,6 +661,8 @@ def apply_logical_layout(
                 col,row = int(c+.5) if c >= -.5 else -1,int(r+.5) if r >= -.5 else -1
             detection.cut_region_px = (layout.cell_polygon(col,row)
                 if 0 <= col < layout.columns and 0 <= row < layout.rows else None)
+            if detection.cut_region_px is not None:
+                detection.print_boundary_review = layout.boundary_review(col, row)
             detection.recalculate_for_mapper(mapper)
         else:
             detection.cut_region_px = None
@@ -735,16 +768,10 @@ def _axis_separation_plan(
     """Find the lowest-anchor-error separation plan along one axis."""
     first_center = first.center_inches
     second_center = second.center_inches
-    first_half = (
-        first.cut_width_inches / 2.0
-        if axis == 0
-        else first.cut_height_inches / 2.0
-    )
-    second_half = (
-        second.cut_width_inches / 2.0
-        if axis == 0
-        else second.cut_height_inches / 2.0
-    )
+    first_half = projected_radius(axis==0, axis==1, first.cut_width_inches/2,
+                                  first.cut_height_inches/2, first.angle_degrees)
+    second_half = projected_radius(axis==0, axis==1, second.cut_width_inches/2,
+                                   second.cut_height_inches/2, second.angle_degrees)
     distance = second_center[axis] - first_center[axis]
     natural_direction = 1.0 if distance >= 0.0 else -1.0
     if abs(distance) <= 1e-12:
@@ -903,6 +930,21 @@ def _cut_rectangles_collide(
     first: CutSquare, second: CutSquare, tolerance: float = 1e-9
 ) -> bool:
     """Return true when two cuts overlap or touch, matching export validation."""
+    if first.angle_degrees or second.angle_degrees:
+        dx = second.x+second.width/2-first.x-first.width/2
+        dy = second.y+second.height/2-first.y-first.height/2
+        # A circumscribed circle cheaply rejects non-neighbours before SAT.
+        radius = (hypot(first.width,first.height)+hypot(second.width,second.height))/2
+        if dx*dx+dy*dy > (radius+2*tolerance)**2:
+            return False
+        for angle in (first.angle_degrees,second.angle_degrees):
+            c,s = cos(radians(angle)),sin(radians(angle))
+            for nx,ny in ((c,s),(-s,c)):
+                extent = sum(projected_radius(nx,ny,cut.width/2,cut.height/2,cut.angle_degrees)
+                             for cut in (first,second))
+                if abs(dx*nx+dy*ny)>extent+tolerance:
+                    return False
+        return True
     return not (
         first.x + first.width < second.x - tolerance
         or second.x + second.width < first.x - tolerance

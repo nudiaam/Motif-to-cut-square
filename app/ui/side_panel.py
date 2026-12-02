@@ -1183,8 +1183,9 @@ class SidePanel(QWidget):
         if self._mapper:
             assigned=[d for d in detections if d.enabled and d.cut_region_px is not None]
             if assigned:
-                inside = sum(d.panel_boundary_reason(self._mapper) is None for d in assigned)
-                lines.append(f'Section limits: {inside} inside measured sections; {confirmed_crossings} crossing beyond guide uncertainty.')
+                inside = sum(not d.print_boundary_review and d.panel_boundary_reason(self._mapper) is None for d in assigned)
+                sections = 'measured' if self._logical_layout.source == 'manual' else 'assigned'
+                lines.append(f'Section limits: {inside} inside {sections} sections; {confirmed_crossings} crossing beyond guide uncertainty.')
         clipped=sum((d.enabled or d.auto_blocked) and d.confirmed_artwork_clipped for d in detections)
         if clipped and detections:
             unit=self._working_unit
@@ -1303,13 +1304,16 @@ class SidePanel(QWidget):
         unit = self._working_unit
         center_x = from_inches(detection.center_inches[0], unit)
         center_y = from_inches(detection.center_inches[1], unit)
-        x = from_inches(square.x, unit)
-        y = from_inches(square.y, unit)
+        corner_x, corner_y = square.corners()[0]
+        x = from_inches(corner_x, unit)
+        y = from_inches(corner_y, unit)
         width = from_inches(square.width, unit)
         height = from_inches(square.height, unit)
         presentation=present_cut(detection,self._mapper)
         status=("Excluded from the SVG" if not detection.enabled else
                 f"{presentation.state}\n{presentation.reason}\nChecked cuts inside the bed are included in the SVG")
+        if detection.angle_degrees:
+            status += f"\nCut rotation: {detection.angle_degrees:+.2f}°"
         notes=list(reasons)
         if warning:notes.append(warning)
         if detection.overlaps_cut:notes.append('This rectangle touches or overlaps another checked cut')

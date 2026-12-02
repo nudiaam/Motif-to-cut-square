@@ -17,6 +17,7 @@ class VerificationResult:
     overlay_rectangles_px: dict[int, tuple[float, float, float, float]]
     maximum_error_x_px: float
     maximum_error_y_px: float
+    overlay_corners_px: dict
 
 
 def verify_export_geometry(
@@ -29,6 +30,7 @@ def verify_export_geometry(
     This verifies the file geometry, not a receiving program or camera scale.
     """
     recalculate_cut_overlaps(detections)
+    corners_px = {}
     overlays: dict[int, tuple[float, float, float, float]] = {}
     max_error_x = 0.0
     max_error_y = 0.0
@@ -59,4 +61,20 @@ def verify_export_geometry(
                           abs(rebuilt[0]+rebuilt[2]-original[0]-original[2]))
         max_error_y = max(max_error_y, abs(rebuilt[1]-original[1]),
                           abs(rebuilt[1]+rebuilt[3]-original[1]-original[3]))
-    return VerificationResult(overlays, max_error_x, max_error_y)
+        x,y,w,h = reconstructed
+        vertices = ((x,y),(x+w,y),(x+w,y+h),(x,y+h))
+        transform = rectangle.get('transform')
+        if transform:
+            if not (transform.startswith('rotate(') and transform.endswith(')')):
+                raise ValueError('Unexpected SVG cut transform')
+            angle, tx, ty = map(float,transform[7:-1].split())
+            cx,cy = to_inches(tx,export_unit),to_inches(ty,export_unit)
+            c,s = math.cos(math.radians(angle)),math.sin(math.radians(angle))
+            vertices = tuple((cx+c*(u-cx)-s*(v-cy),cy+s*(u-cx)+c*(v-cy)) for u,v in vertices)
+        pixels = tuple(mapper.inches_to_pixel(*v) for v in vertices)
+        corners_px[detection.id] = pixels
+        for (px,py),point in zip(pixels,square.corners()):
+            ex,ey = mapper.inches_to_pixel(*point)
+            max_error_x = max(max_error_x,abs(px-ex))
+            max_error_y = max(max_error_y,abs(py-ey))
+    return VerificationResult(overlays, max_error_x, max_error_y, corners_px)
