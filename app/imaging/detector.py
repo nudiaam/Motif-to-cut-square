@@ -203,6 +203,9 @@ class _RawComponent:
 class MotifDetector:
     """Locate visually distinct connected regions without classifying them."""
 
+    confirm_only = False
+    parallel_outlines = False
+
     def __init__(self):
         self.bed_reference = None
         self.reference_status = "No empty-bed reference"
@@ -217,6 +220,50 @@ class MotifDetector:
             self.progress_callback(stage)
 
     def detect_with_layout(self, image_bgr, settings):
+        started = perf_counter()
+        # Evidence belongs to one click, never to the next photo or reference.
+        self._registered_pass = {"allow_deferral": settings.layout_mode == "auto"
+                                 and settings.adaptive_planning}
+        try:
+            result = self._detect_primary(image_bgr, settings)
+        finally:
+            registered, self._registered_pass = self._registered_pass, None
+        if not registered["allow_deferral"]:
+            return result
+        recovery = self._try_recovery(image_bgr, settings, result, registered)
+        if recovery is not None:
+            result, self.last_diagnostics = recovery
+        elif registered.get("deferred"):
+            # Never publish a provisional fit. Reuse only the raw registered
+            # layout, with deferral disabled so all outlines are checked.
+            self._progress("Reviewing the original panel sections")
+            self._registered_pass = {"retry": registered}
+            try:
+                result = self._detect_primary(image_bgr, settings)
+            finally:
+                self._registered_pass = None
+        else:
+            return result
+        self.last_diagnostics["timings_seconds"]["total"] = perf_counter() - started
+        return result
+
+    def _try_recovery(self, image_bgr, settings, result, registered):
+        if not result.candidates or (result.panel_grid is not None and
+                result.panel_grid.source not in {"reference", "fabric", "camera", "automatic",
+                                                 "verified_print"}):
+            return None
+        from .alternative import recover_layout
+        try:
+            return recover_layout(image_bgr, self.bed_reference, settings, self._progress,
+                                  result, self.last_diagnostics, registered=registered)
+        except (cv2.error, ValueError, np.linalg.LinAlgError):
+            # A failed secondary fit must not lose the usable primary result.
+            # Let the worker's cancellation exception propagate normally.
+            from app.diagnostics_log import get_logger
+            get_logger().exception("Panel recovery failed, retaining primary detection")
+            return None
+
+    def _detect_primary(self, image_bgr, settings):
         try:
             result = self._detect_bounded_layout(image_bgr,settings)
             if settings.layout_mode != "auto" or result.panel_grid is None or not result.candidates:
@@ -292,8 +339,39 @@ class MotifDetector:
         diagnostics['timings_seconds']['total'] = perf_counter()-started
         return DetectionResult(candidates,grid)
 
+    def _reference_evidence(self, image, identity):
+        from .bed_reference import locate_fabric
+        registered = getattr(self, "_registered_pass", None)
+        if registered and "retry" in registered:
+            retry = registered["retry"]
+            if retry.get("key") == identity["input_sha256"] and "raw" in retry:
+                return retry["evidence"]
+            registered.clear()
+        evidence = locate_fabric(image, self.bed_reference)
+        if registered is not None and evidence.mask is not None:
+            registered.update(key=identity["input_sha256"], evidence=evidence)
+        return evidence
+
+    def _registered_layout(self, image, settings, mask):
+        registered = getattr(self, "_registered_pass", None)
+        if registered and "retry" in registered:
+            retry = registered["retry"]
+            self._plans.extend(retry["plans"])
+            self._grid_notes.extend(retry["notes"])
+            self._ambiguous_grids.extend(retry["ambiguous"])
+            return retry["raw"]
+        analysis = image.copy()
+        analysis[mask == 0] = np.median(image[mask > 0], axis=0)
+        result = self._detect_layout(analysis, settings)
+        if registered is not None:
+            # Keep the raw fit, before any trimming or review. The planner also
+            # records competing grids used later in the consistency checks.
+            registered.update(raw=result, plans=tuple(self._plans),
+                              notes=tuple(self._grid_notes), ambiguous=tuple(self._ambiguous_grids))
+        return result
+
     def _detect_at_analysis_resolution(self, image_bgr, settings):
-        from .bed_reference import locate_fabric, locate_bright_fabric, extend_to_fabric
+        from .bed_reference import locate_bright_fabric, extend_to_fabric
         from .logical_layout import LayoutObservation, fit_logical_layout, layout_from_panel_grid
         self._validate_image(image_bgr)
         self._contrast_cache = {}
@@ -305,7 +383,7 @@ class MotifDetector:
         self._plans = []
         self._ambiguous_grids = []
         scene = profile_scene(image_bgr) if settings.adaptive_planning else None
-        evidence = (locate_fabric(image_bgr, self.bed_reference)
+        evidence = (self._reference_evidence(image_bgr, identity)
                     if self.bed_reference is not None else None)
         self.reference_status = evidence.reason if evidence else "No empty-bed reference"
         matched_reference = evidence is not None and evidence.mask is not None
@@ -342,9 +420,7 @@ class MotifDetector:
         elif mask is not None and not np.any(mask):
             result = DetectionResult(())
         elif matched_reference:
-            analysis = image_bgr.copy()
-            analysis[mask == 0] = np.median(image_bgr[mask > 0], axis=0)
-            result = self._detect_layout(analysis, settings)
+            result = self._registered_layout(image_bgr, settings, mask)
         else:
             # Preserve the original camera/seam evidence. Only the segmentation
             # candidates are masked; source pixels and calibration never change.
@@ -537,7 +613,18 @@ class MotifDetector:
             candidates=tuple(sorted((*candidates,*additions),key=lambda c:(c.center_px[1],c.center_px[0])))
             self._plans.append({'stage':'supported_gap_recovery','cells':[item['cell'] for item in recovered],
                                 'requires_coherent_two_reading_ink':True})
-        candidates = self.finalize_compositions(image_bgr, candidates, final_grid)
+        registered = getattr(self, "_registered_pass", None)
+        if (registered and registered.get("allow_deferral") and matched_reference
+                and final_grid and final_grid.source == "reference" and final_grid.rows == 2
+                and candidates):
+            # A merged two-row fit can only be replaced wholesale. Recovery
+            # uses its count and grid, never its confidence or outline boxes.
+            from .alternative import _merged
+            registered["deferred"] = _merged(DetectionResult(candidates, final_grid), image_bgr.shape)
+        if registered and registered.get("deferred"):
+            candidates = _consolidate_grid_candidates(candidates, final_grid)
+        else:
+            candidates = self.finalize_compositions(image_bgr, candidates, final_grid)
         if final_grid is not None and final_grid.lattice is not None and candidates:
             # The machine only cuts 5x5 squares. A detection that sits off the
             # panel grid and whose box is a thin rectangle, not a square, is a
@@ -1063,7 +1150,7 @@ class MotifDetector:
         started = perf_counter()
         if grid.source in {'pattern', 'camera', 'reference', 'fabric', 'printed'}:
             settings = replace(settings, layout_mode='auto')
-            result = self.detect_with_layout(image, settings)
+            result = self._detect_primary(image, settings)
             candidates = result.candidates
             identity = run_identity(image, self.bed_reference, asdict(settings),
                                     route='confirmed_guides_reanalysis', guides=asdict(grid))
@@ -1115,16 +1202,17 @@ class MotifDetector:
         observations=[LayoutObservation(i,c.center_px,c.bounding_box_px,c.layout_center_px)
                       for i,c in enumerate(candidates)]
         layout=layout_from_panel_grid(observations,grid)
-        matches={m.detection_id:m for m in layout.matches};reviewed=[];checked=0
-        for i,c in enumerate(candidates):
+        matches={m.detection_id:m for m in layout.matches}
+
+        def review_cell(item):
+            i, c = item
             match=matches.get(i)
             if (c.extent_checked or match is None or match.status!='matched' or match.review_reason
                     or match.column is None or match.row is None):
-                reviewed.append(c);continue
+                return c
             polygon=np.float32(layout.cell_polygon(match.column,match.row))
             if cv2.contourArea(polygon)<=1. or not cv2.isContourConvex(polygon):
-                reviewed.append(c);continue
-            checked+=1
+                return c
             width=max(np.linalg.norm(polygon[1]-polygon[0]),np.linalg.norm(polygon[2]-polygon[3]))
             height=max(np.linalg.norm(polygon[3]-polygon[0]),np.linalg.norm(polygon[2]-polygon[1]))
             factor=min(1.,(POLICY.max_region_side-16)/max(width,height))
@@ -1132,6 +1220,17 @@ class MotifDetector:
             pad=max(3,round(min(width,height)*.04))
             target=np.float32([(pad,pad),(pad+width,pad),(pad+width,pad+height),(pad,pad+height)])
             transform=cv2.getPerspectiveTransform(polygon,target)
+            if self.confirm_only:
+                # Only the support touching the source boundary can veto an
+                # otherwise valid confirmation. Bound every possible support
+                # pixel by the full padded crop. Still run review_extents below.
+                u, v = width + 2*pad, height + 2*pad
+                corners = np.array([(0,0,1), (u,0,1), (u,v,1), (0,v,1)])
+                projected = corners @ np.linalg.inv(transform).T
+                if np.all(projected[:, 2] > 1e-8):
+                    bounds = projected[:, :2] / projected[:, 2:]
+                    if np.all(bounds > 2) and np.all(bounds < np.array(image.shape[1::-1])-2):
+                        return c
             crop=cv2.warpPerspective(image,transform,(width+2*pad,height+2*pad),borderValue=(24,24,24))
             analysed=segment_printed_composition(crop,(pad,pad,pad+width,pad+height))
             issues=list(c.review_reasons)
@@ -1146,8 +1245,18 @@ class MotifDetector:
                 uncertain|=max(abs(a-b) for a,b in zip(extent,old))>min(width,height)*.04
                 issues.extend(analysed['issues'])
             if uncertain:issues.append('Artwork outline is uncertain; check faint details and background')
-            reviewed.append(replace(c,extent_checked=True,artwork_extent_uncertain=bool(uncertain),
-                artwork_support_boxes_px=support,review_reasons=tuple(dict.fromkeys(issues))))
+            return replace(c,extent_checked=True,artwork_extent_uncertain=bool(uncertain),
+                artwork_support_boxes_px=support,review_reasons=tuple(dict.fromkeys(issues)))
+
+        if self.parallel_outlines and len(candidates) >= 6 and cv2.getNumThreads() > 1:
+            # Only independent crops run concurrently. Preserve input order and
+            # keep memory bounded to two cells even on larger workstations.
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                reviewed = tuple(pool.map(review_cell, enumerate(candidates)))
+        else:
+            reviewed = tuple(map(review_cell, enumerate(candidates)))
+        checked = sum(a is not b for a, b in zip(candidates, reviewed))
         if checked:
             self._plans=getattr(self,'_plans',[])
             self._plans.append({'stage':'outline_confidence','source':grid.source,

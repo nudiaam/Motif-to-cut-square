@@ -9,7 +9,10 @@ A local Windows demo that converts an image of a laser cutter bed into motif cen
 The [cutting rules](docs/CUTTING_RULES.md) define section ownership, exact automatic
 centres, cut-state colours, off-bed omissions and SVG acceptance checks.
 
-The current version is **0.15.2**. The automatic review aligns cuts to corroborated printed divisions, including slight fabric rotation. On ruled panels it checks the outer lines against the interior spacing and flags affected cuts if a closing line is ambiguous. Colour-based detection checks for
+The current version is **1.0.1**. [Guía de prueba para Windows en español](docs/PRUEBA_1_0_1.md).
+The existing **Detect + check** step can now recover missed three-row layouts and locate divisions between patterned blocks on Christmas panels.
+
+The automatic review aligns cuts to corroborated printed divisions, including slight fabric rotation. On ruled panels it checks the outer lines against the interior spacing and flags affected cuts if a closing line is ambiguous. Colour-based detection checks for
 blank cloth beyond the outer printed row. See [alignment checks and current limits](docs/ALIGNMENT_CHECKS.md)
 before comparing a camera image with a physical machine job.
 

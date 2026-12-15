@@ -1,5 +1,12 @@
 # Change log
 
+## 1.0.1
+
+- Retry incomplete layouts automatically within **Detect + check** when the bed reference appears to group several motifs together.
+- Use changes between patterned backgrounds to locate printed sections on panels such as Christmas designs.
+- Defer outline checks on suspect two-row layouts. If the second reading fails, complete the original review before displaying the result.
+- Keep the same review and export workflow. See the [Spanish Windows trial guide](docs/PRUEBA_1_0_1.md).
+
 ## 0.15.2
 
 - Check repeated light printed dividers against the spacing inside the panel before accepting a cloth margin as the outer boundary.
